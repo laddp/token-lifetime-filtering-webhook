@@ -1,0 +1,12 @@
+# Send only the inputs required by Dockerfile to Podman.
+# Keep local credentials, research files, Git metadata, and build outputs out.
+**
+!Dockerfile
+!go.mod
+!go.sum
+!api/
+!api/**
+!cmd/
+!cmd/**
+!pkg/
+!pkg/**

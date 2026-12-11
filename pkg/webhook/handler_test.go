@@ -73,7 +73,7 @@ func TestHandlerDenyMutateAllow(t *testing.T) {
 		Spec: tokenv1alpha1.TokenLifetimePolicySpec{
 			MaxExpiration:    "1h",
 			OnExceed:         tokenv1alpha1.OnExceedDeny,
-			ExemptNamespaces: []string{"openshift-*"},
+			ExemptNamespaces: []string{"openshift", "openshift-*"},
 		},
 	})
 	h := &webhook.Handler{Store: store, Ready: func() bool { return true }}
@@ -89,6 +89,9 @@ func TestHandlerDenyMutateAllow(t *testing.T) {
 		out := post(t, h, reviewFor("default", "builder", int64ptr(7200)))
 		if out.Response.Allowed {
 			t.Fatal("expected deny")
+		}
+		if out.Response.Result == nil || out.Response.Result.Message != "requested 2h (7200s) exceeds max 1h (3600s)" {
+			t.Fatalf("unexpected denial message: %+v", out.Response.Result)
 		}
 	})
 
@@ -180,7 +183,7 @@ func TestMalformedTokenPolicyScope(t *testing.T) {
 			if tt.configured {
 				store.Upsert(&tokenv1alpha1.TokenLifetimePolicy{
 					ObjectMeta: metav1.ObjectMeta{Name: "cluster"},
-					Spec:       tokenv1alpha1.TokenLifetimePolicySpec{MaxExpiration: "1h", ExemptNamespaces: []string{"openshift-*"}},
+					Spec:       tokenv1alpha1.TokenLifetimePolicySpec{MaxExpiration: "1h", ExemptNamespaces: []string{"openshift", "openshift-*"}},
 				})
 			}
 			review := reviewFor(tt.namespace, "builder", nil)

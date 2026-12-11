@@ -8,9 +8,6 @@ const (
 	// SingletonName is the only TokenLifetimePolicy name honored by the webhook.
 	SingletonName = "cluster"
 
-	// DefaultMaxExpiration is used when spec.maxExpiration is empty.
-	DefaultMaxExpiration = "1y"
-
 	// OnExceedDeny rejects TokenRequests that exceed maxExpiration.
 	OnExceedDeny OnExceed = "Deny"
 	// OnExceedMutate patches expirationSeconds down to maxExpiration.
@@ -50,6 +47,8 @@ type TokenLifetimePolicyStatus struct{}
 // +genclient:nonNamespaced
 // +kubebuilder:object:root=true
 // +kubebuilder:resource:scope=Cluster,shortName=tlp
+// +kubebuilder:printcolumn:name="MaxExpiration",type=string,JSONPath=".spec.maxExpiration"
+// +kubebuilder:printcolumn:name="OnExceed",type=string,JSONPath=".spec.onExceed"
 // +kubebuilder:validation:XValidation:rule="self.metadata.name == 'cluster'",message="TokenLifetimePolicy is a singleton; metadata.name must be 'cluster'"
 
 // TokenLifetimePolicy is the Schema for the tokenlifetimepolicies API.

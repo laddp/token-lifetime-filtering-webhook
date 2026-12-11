@@ -129,6 +129,7 @@ func (h *Handler) admit(req *admissionv1.AdmissionRequest) *admissionv1.Admissio
 	pol := h.Store.Get()
 	var requested int64
 	requestedLog, mode := "unread", "none"
+	bypass := pol == nil
 	if pol != nil {
 		mode = string(pol.Spec.OnExceed)
 		if mode == "" {
@@ -139,18 +140,22 @@ func (h *Handler) admit(req *admissionv1.AdmissionRequest) *admissionv1.Admissio
 			decisionsDeny.Add(1)
 			return denied(err.Error())
 		}
-		// No-policy and exempt requests do not need a decodable token object.
-		if !exempt {
-			var tokenReq authenticationv1.TokenRequest
-			if err := json.Unmarshal(req.Object.Raw, &tokenReq); err != nil {
-				decisionsDeny.Add(1)
-				return denied(fmt.Sprintf("failed to decode TokenRequest: %v", err))
-			}
-			if tokenReq.Spec.ExpirationSeconds != nil {
-				requested = *tokenReq.Spec.ExpirationSeconds
-			}
-			requestedLog = strconv.FormatInt(requested, 10)
+		bypass = exempt
+	}
+
+	// Decode bypassed requests for logging only; decoding failures must not
+	// turn a policy bypass into a denial or use partially decoded values.
+	var tokenReq authenticationv1.TokenRequest
+	if err := json.Unmarshal(req.Object.Raw, &tokenReq); err != nil {
+		if !bypass {
+			decisionsDeny.Add(1)
+			return denied(fmt.Sprintf("failed to decode TokenRequest: %v", err))
 		}
+	} else {
+		if tokenReq.Spec.ExpirationSeconds != nil {
+			requested = *tokenReq.Spec.ExpirationSeconds
+		}
+		requestedLog = strconv.FormatInt(requested, 10)
 	}
 
 	decision, err := policy.Evaluate(req.Namespace, requested, pol)
@@ -160,8 +165,16 @@ func (h *Handler) admit(req *admissionv1.AdmissionRequest) *admissionv1.Admissio
 		return denied(err.Error())
 	}
 
-	klog.Infof("decision=%s ns=%s sa=%s requested=%s max=%d mode=%s exempt=%v reason=%q",
-		decision.Action, req.Namespace, req.Name, requestedLog, decision.MaxExpirationSecs, mode, decision.Exempt, decision.Reason)
+	expirationLog := ""
+	if decision.Action == policy.ActionAllow || decision.Action == policy.ActionMutate {
+		seconds := requested
+		if decision.Action == policy.ActionMutate {
+			seconds = decision.PatchExpirationSecs
+		}
+		expirationLog = " expirationTimestamp=" + estimatedExpirationTimestamp(time.Now(), seconds)
+	}
+	klog.Infof("decision=%s ns=%s sa=%s requested=%s max=%d mode=%s exempt=%v reason=%q%s",
+		decision.Action, req.Namespace, req.Name, requestedLog, decision.MaxExpirationSecs, mode, decision.Exempt, decision.Reason, expirationLog)
 
 	switch decision.Action {
 	case policy.ActionAllow:
@@ -171,11 +184,7 @@ func (h *Handler) admit(req *admissionv1.AdmissionRequest) *admissionv1.Admissio
 		decisionsDeny.Add(1)
 		return denied(decision.Reason)
 	case policy.ActionMutate:
-		patch, err := expirationPatch(decision.PatchExpirationSecs)
-		if err != nil {
-			decisionsDeny.Add(1)
-			return denied(fmt.Sprintf("failed to build patch: %v", err))
-		}
+		patch := expirationPatch(decision.PatchExpirationSecs)
 		pt := admissionv1.PatchTypeJSONPatch
 		decisionsMutate.Add(1)
 		return &admissionv1.AdmissionResponse{
@@ -192,6 +201,18 @@ func (h *Handler) admit(req *admissionv1.AdmissionRequest) *admissionv1.Admissio
 	}
 }
 
+// estimatedExpirationTimestamp uses the admitted lifetime; the API server may
+// issue a shorter-lived token. Missing or unreadable lifetimes remain unknown.
+func estimatedExpirationTimestamp(now time.Time, seconds int64) string {
+	// Bound to RFC3339's four-digit years before adding, avoiding both int64
+	// overflow and time.Duration's much smaller nanosecond range.
+	maxUnix := time.Date(9999, 12, 31, 23, 59, 59, 0, time.UTC).Unix()
+	if seconds <= 0 || seconds > maxUnix-now.Unix() {
+		return "unknown"
+	}
+	return time.Unix(now.Unix()+seconds, 0).UTC().Format(time.RFC3339)
+}
+
 func denied(msg string) *admissionv1.AdmissionResponse {
 	return &admissionv1.AdmissionResponse{
 		Allowed: false,
@@ -201,17 +222,8 @@ func denied(msg string) *admissionv1.AdmissionResponse {
 	}
 }
 
-type jsonPatchOp struct {
-	Op    string `json:"op"`
-	Path  string `json:"path"`
-	Value int64  `json:"value"`
-}
-
-func expirationPatch(seconds int64) ([]byte, error) {
-	ops := []jsonPatchOp{{
-		Op:    "add",
-		Path:  "/spec/expirationSeconds",
-		Value: seconds,
-	}}
-	return json.Marshal(ops)
+func expirationPatch(seconds int64) []byte {
+	// Only the integer value varies; base-10 int64 formatting is valid JSON
+	// and needs no escaping or fallible general-purpose encoding.
+	return []byte(`[{"op":"add","path":"/spec/expirationSeconds","value":` + strconv.FormatInt(seconds, 10) + `}]`)
 }

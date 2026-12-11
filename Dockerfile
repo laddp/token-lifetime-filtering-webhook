@@ -1,5 +1,6 @@
 # Multi-stage build for the token-lifetime webhook.
-FROM golang:1.22 AS builder
+FROM docker.io/library/golang:1.26.12 AS builder
+ENV GOTOOLCHAIN=local
 WORKDIR /workspace
 COPY go.mod go.sum ./
 RUN go mod download

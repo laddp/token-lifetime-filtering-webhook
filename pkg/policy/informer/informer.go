@@ -25,7 +25,7 @@ var policyGVR = schema.GroupVersionResource{
 
 // Run starts an informer that keeps store updated with TokenLifetimePolicy objects.
 // It returns a HasSynced function.
-func Run(ctx context.Context, dyn dynamic.Interface, store *policy.Store) (cache.InformerSynced, error) {
+func Run(ctx context.Context, dyn dynamic.Interface, store *policy.Store) cache.InformerSynced {
 	client := dyn.Resource(policyGVR)
 
 	lw := &cache.ListWatch{
@@ -48,19 +48,12 @@ func Run(ctx context.Context, dyn dynamic.Interface, store *policy.Store) (cache
 			UpdateFunc: func(_, newObj interface{}) {
 				upsert(store, newObj)
 			},
-			DeleteFunc: func(obj interface{}) {
-				u, err := toUnstructured(obj)
-				if err != nil {
-					klog.Errorf("delete handler: %v", err)
-					return
-				}
-				store.Delete(u.GetName())
-			},
+			DeleteFunc: func(obj interface{}) { remove(store, obj) },
 		},
 	})
 
 	go controller.Run(ctx.Done())
-	return controller.HasSynced, nil
+	return controller.HasSynced
 }
 
 func upsert(store *policy.Store, obj interface{}) {
@@ -75,6 +68,15 @@ func upsert(store *policy.Store, obj interface{}) {
 		return
 	}
 	store.Upsert(pol)
+}
+
+func remove(store *policy.Store, obj interface{}) {
+	u, err := toUnstructured(obj)
+	if err != nil {
+		klog.Errorf("delete handler: %v", err)
+		return
+	}
+	store.Delete(u.GetName())
 }
 
 func toUnstructured(obj interface{}) (*unstructured.Unstructured, error) {

@@ -45,10 +45,7 @@ func main() {
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
 
-	hasSynced, err := informer.Run(ctx, dyn, store)
-	if err != nil {
-		klog.Fatalf("failed to start policy informer: %v", err)
-	}
+	hasSynced := informer.Run(ctx, dyn, store)
 
 	go waitForSync(ctx, hasSynced)
 
@@ -69,27 +66,38 @@ func main() {
 		},
 	}
 
+	shutdownDone := make(chan struct{})
 	go func() {
+		defer close(shutdownDone)
 		<-ctx.Done()
 		shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer shutdownCancel()
-		_ = server.Shutdown(shutdownCtx)
+		if err := server.Shutdown(shutdownCtx); err != nil {
+			klog.Errorf("graceful shutdown failed: %v", err)
+			_ = server.Close()
+		}
 	}()
 
 	klog.Infof("starting token-lifetime webhook on %s", *listenAddr)
 	if err := server.ListenAndServeTLS(*tlsCert, *tlsKey); err != nil && err != http.ErrServerClosed {
 		klog.Fatalf("server failed: %v", err)
 	}
+	cancel()
+	<-shutdownDone
 }
 
 func buildConfig(kubeconfig string) (*rest.Config, error) {
+	return configFromSources(kubeconfig, rest.InClusterConfig)
+}
+
+func configFromSources(kubeconfig string, inCluster func() (*rest.Config, error)) (*rest.Config, error) {
 	if kubeconfig != "" {
 		return clientcmd.BuildConfigFromFlags("", kubeconfig)
 	}
 	if env := os.Getenv("KUBECONFIG"); env != "" {
 		return clientcmd.BuildConfigFromFlags("", env)
 	}
-	return rest.InClusterConfig()
+	return inCluster()
 }
 
 func waitForSync(ctx context.Context, hasSynced cache.InformerSynced) {

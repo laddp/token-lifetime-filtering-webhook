@@ -20,6 +20,8 @@ func TestIsExempt(t *testing.T) {
 		{name: "exact match", namespace: "kube-system", patterns: []string{"kube-system"}, want: true},
 		{name: "openshift star", namespace: "openshift-monitoring", patterns: []string{"openshift", "openshift-*", "kube-*"}, want: true},
 		{name: "bare openshift", namespace: "openshift", patterns: []string{"openshift", "openshift-*", "kube-*"}, want: true},
+		{name: "openshift prefix without hyphen", namespace: "openshiftcustom", patterns: []string{"openshift", "openshift-*", "kube-*"}, want: false},
+		{name: "openshift prefix required", namespace: "my-openshift", patterns: []string{"openshift", "openshift-*", "kube-*"}, want: false},
 		{name: "kube star", namespace: "kube-public", patterns: []string{"openshift", "openshift-*", "kube-*"}, want: true},
 		{name: "user ns not exempt", namespace: "my-app", patterns: []string{"openshift", "openshift-*", "kube-*"}, want: false},
 		{name: "default not exempt", namespace: "default", patterns: []string{"openshift", "openshift-*", "kube-*"}, want: false},
@@ -51,7 +53,7 @@ func TestEvaluate(t *testing.T) {
 		Spec: tokenv1alpha1.TokenLifetimePolicySpec{
 			MaxExpiration:    "1h",
 			OnExceed:         tokenv1alpha1.OnExceedDeny,
-			ExemptNamespaces: []string{"openshift-*"},
+			ExemptNamespaces: []string{"openshift", "openshift-*"},
 		},
 	}
 	mutatePolicy := denyPolicy.DeepCopy()
@@ -164,5 +166,54 @@ func TestStoreSingleton(t *testing.T) {
 	store.Delete(tokenv1alpha1.SingletonName)
 	if store.Get() != nil {
 		t.Fatal("expected nil after delete")
+	}
+}
+
+func TestEvaluateReadableReasons(t *testing.T) {
+	for _, tt := range []struct {
+		name      string
+		maximum   string
+		requested int64
+		want      string
+	}{
+		{"years", "1y", 63072000, "requested 2y (63072000s) exceeds max 1y (31536000s)"},
+		{"composite", "1h30m", 7201, "requested 2h1s (7201s) exceeds max 1h30m (5400s)"},
+		{"seconds", "1s", 59, "requested 59s exceeds max 1s"},
+		{"unspecified", "1h", 0, "requested unspecified exceeds max 1h (3600s)"},
+		{"negative", "1h", -1, "requested unspecified exceeds max 1h (3600s)"},
+		{"max int64", "1s", 9223372036854775807, "requested 292471208677y27w6d15h30m7s (9223372036854775807s) exceeds max 1s"},
+	} {
+		for _, mode := range []tokenv1alpha1.OnExceed{tokenv1alpha1.OnExceedDeny, tokenv1alpha1.OnExceedMutate} {
+			t.Run(tt.name+"/"+string(mode), func(t *testing.T) {
+				pol := &tokenv1alpha1.TokenLifetimePolicy{Spec: tokenv1alpha1.TokenLifetimePolicySpec{MaxExpiration: tt.maximum, OnExceed: mode}}
+				got, err := policy.Evaluate("default", tt.requested, pol)
+				if err != nil {
+					t.Fatal(err)
+				}
+				want := tt.want
+				if mode == tokenv1alpha1.OnExceedMutate {
+					want += "; mutating to max"
+				}
+				if got.Reason != want {
+					t.Fatalf("got %q, want %q", got.Reason, want)
+				}
+			})
+		}
+	}
+}
+
+func TestEvaluateExemptionEdgeCases(t *testing.T) {
+	p := &tokenv1alpha1.TokenLifetimePolicy{Spec: tokenv1alpha1.TokenLifetimePolicySpec{MaxExpiration: "1h", OnExceed: tokenv1alpha1.OnExceedDeny, ExemptNamespaces: []string{"["}}}
+	if _, err := policy.Evaluate("default", 7200, p); err == nil {
+		t.Fatal("malformed namespace glob did not propagate an error")
+	}
+	p.Spec.ExemptNamespaces = []string{"", "  ", " openshift-* "}
+	got, err := policy.Evaluate("default", 7200, p)
+	if err != nil || got.Action != policy.ActionDeny {
+		t.Fatalf("blank exemptions bypassed policy: %+v, %v", got, err)
+	}
+	got, err = policy.Evaluate("openshift-monitoring", 7200, p)
+	if err != nil || got.Action != policy.ActionAllow || !got.Exempt {
+		t.Fatalf("trimmed exemption failed: %+v, %v", got, err)
 	}
 }

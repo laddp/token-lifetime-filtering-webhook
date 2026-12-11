@@ -71,26 +71,34 @@ func Evaluate(namespace string, requestedSeconds int64, policy *tokenv1alpha1.To
 
 	requestedDesc := "unspecified"
 	if requestedSeconds > 0 {
-		requestedDesc = fmt.Sprintf("%ds", requestedSeconds)
+		requestedDesc = describeLifetime(requestedSeconds)
 	}
 
 	switch onExceed {
 	case tokenv1alpha1.OnExceedMutate:
 		return Decision{
 			Action:              ActionMutate,
-			Reason:              fmt.Sprintf("requested %s exceeds max %ds; mutating to max", requestedDesc, maxSecs),
+			Reason:              fmt.Sprintf("requested %s exceeds max %s; mutating to max", requestedDesc, describeLifetime(maxSecs)),
 			MaxExpirationSecs:   maxSecs,
 			PatchExpirationSecs: maxSecs,
 		}, nil
 	case tokenv1alpha1.OnExceedDeny:
 		return Decision{
 			Action:            ActionDeny,
-			Reason:            fmt.Sprintf("requested %s exceeds max %ds", requestedDesc, maxSecs),
+			Reason:            fmt.Sprintf("requested %s exceeds max %s", requestedDesc, describeLifetime(maxSecs)),
 			MaxExpirationSecs: maxSecs,
 		}, nil
 	default:
 		return Decision{}, fmt.Errorf("invalid onExceed %q", onExceed)
 	}
+}
+
+// describeLifetime keeps exact seconds alongside longer, readable durations.
+func describeLifetime(seconds int64) string {
+	if seconds < 60 {
+		return fmt.Sprintf("%ds", seconds)
+	}
+	return fmt.Sprintf("%s (%ds)", duration.Format(seconds), seconds)
 }
 
 // IsExempt reports whether namespace matches any shell-style glob in patterns.

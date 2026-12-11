@@ -40,7 +40,6 @@ func Parse(s string) (int64, error) {
 
 	var total int64
 	var num strings.Builder
-	sawUnit := false
 
 	for _, r := range s {
 		if unicode.IsDigit(r) {
@@ -68,17 +67,36 @@ func Parse(s string) (int64, error) {
 		}
 		total += n * mult
 		num.Reset()
-		sawUnit = true
 	}
 
 	if num.Len() > 0 {
 		return 0, fmt.Errorf("invalid duration %q: number without unit", s)
 	}
-	if !sawUnit {
-		return 0, fmt.Errorf("invalid duration %q: no units", s)
-	}
-	if total < 0 {
-		return 0, fmt.Errorf("invalid duration %q: negative result", s)
-	}
 	return total, nil
+}
+
+// Format expresses nonnegative seconds using y, w, d, h, m, and s.
+// Years are 365 days, matching Parse. Nonpositive values are shown in seconds.
+func Format(seconds int64) string {
+	if seconds <= 0 {
+		return strconv.FormatInt(seconds, 10) + "s"
+	}
+	var out strings.Builder
+	for _, unit := range []struct {
+		name    string
+		seconds int64
+	}{
+		{"y", secondsPerYear},
+		{"w", secondsPerWeek},
+		{"d", secondsPerDay},
+		{"h", secondsPerHour},
+		{"m", secondsPerMinute},
+		{"s", 1},
+	} {
+		if count := seconds / unit.seconds; count > 0 {
+			fmt.Fprintf(&out, "%d%s", count, unit.name)
+			seconds %= unit.seconds
+		}
+	}
+	return out.String()
 }
